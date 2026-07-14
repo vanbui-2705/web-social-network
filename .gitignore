@@ -1,0 +1,48 @@
+# Git (safety)
+.git/
+
+# Uncategorized
+GIT_COMMANDS.txt
+create_structure.py
+fix_git.py
+setup-git.bat
+
+# Dependencies
+node_modules/
+__pycache__/
+.venv/
+venv/
+
+# Build outputs
+.next/
+out/
+dist/
+build/
+
+# Env
+.env
+.env.local
+.env.*.local
+
+# Database
+*.db
+*.sqlite
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+docker-compose.override.yml
+
+# Logs
+*.log
+logs/
+
+# Test coverage
+coverage/
+.nyc_output/

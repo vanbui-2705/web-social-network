@@ -1,0 +1,451 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  fullName      String?
+  avatarUrl     String?
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts    Account[]
+  staff       Staff[]
+  ownerOf     Follower[]
+
+  @@map("users")
+}
+
+model Account {
+  id            String    @id @default(uuid())
+  userId        String
+  platform      String    // "tiktok" | "threads"
+  platformUid   String
+  username      String
+  displayName   String?
+  avatarUrl     String?
+  accessToken   String
+  refreshToken  String?
+  tokenExpiresAt DateTime?
+  lastSyncedAt  DateTime?
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channels   Channel[]
+  videos     Video[]
+  threadPosts ThreadPost[]
+  comments   Comment[]
+  messages   Message[]
+
+  @@unique([platform, platformUid])
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Channel {
+  id            String    @id @default(uuid())
+  userId        String
+  accountId     String
+  name          String    // e.g. "Sức khỏe & Làm đẹp"
+  platform      String    // "tiktok" | "threads"
+  handle        String
+  followerCount Int?
+  verified      Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  account   Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  videos       Video[]
+  threadPosts  ThreadPost[]
+  comments     Comment[]
+  messages     Message[]
+  followers    Follower[]
+
+  @@unique([accountId, platform, handle])
+  @@index([userId])
+  @@map("channels")
+}
+
+model Video {
+  id           String   @id @default(uuid())
+  channelId    String
+  accountId    String
+  platform     String   // "tiktok"
+  platformId   String   // TikTok video id
+  description  String?
+  coverUrl     String?
+  videoUrl     String?
+  hashtags     String[] // ["nails","review"]
+  createdAt    DateTime @default(now())
+  publishedAt  DateTime?
+  isRemoved    Boolean  @default(false)
+
+  channel     Channel         @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  account     Account         @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  stats       VideoStats?
+  audiences   VideoAudience[]
+  traffics    VideoTrafficSource[]
+  retentions  VideoRetention[]
+  keywords    VideoKeyword[]
+
+  @@unique([accountId, platformId])
+  @@index([channelId])
+  @@index([accountId])
+  @@index([publishedAt])
+  @@map("videos")
+}
+
+model VideoStats {
+  id            String   @id @default(uuid())
+  videoId       String
+  accountId     String
+  views         Int      @default(0)
+  likes         Int      @default(0)
+  commentsCount Int      @default(0)
+  shares        Int      @default(0)
+  bookmarks     Int      @default(0)
+  engagementRate Float   @default(0)
+  fetchedAt     DateTime @default(now())
+
+  video     Video     @relation(fields: [videoId], references: [id], onDelete: Cascade)
+
+  @@unique([videoId])
+  @@index([accountId, fetchedAt])
+  @@map("video_stats")
+}
+
+model VideoAudience {
+  id            String   @id @default(uuid())
+  videoId       String
+  accountId     String
+  region        String   // "VN", "US"
+  gender        String   // "male","female","other"
+  ageGroup      String   // "18-24","25-34"
+  percentage    Float
+  fetchedAt     DateTime @default(now())
+
+  video     Video     @relation(fields: [videoId], references: [id], onDelete: Cascade)
+
+  @@index([videoId])
+  @@map("video_audiences")
+}
+
+model VideoTrafficSource {
+  id            String   @id @default(uuid())
+  videoId       String
+  accountId     String
+  source        String   // "fyp","search","following","direct"
+  percentage    Float
+  fetchedAt     DateTime @default(now())
+
+  video     Video     @relation(fields: [videoId], references: [id], onDelete: Cascade)
+
+  @@index([videoId])
+  @@map("video_traffic_sources")
+}
+
+model VideoRetention {
+  id            String   @id @default(uuid())
+  videoId       String
+  accountId     String
+  second        Int      // 0..max video duration
+  percentage    Float    // % viewers still watching at this second
+  fetchedAt     DateTime @default(now())
+
+  video     Video @relation(fields: [videoId], references: [id], onDelete: Cascade)
+
+  @@unique([videoId, second])
+  @@index([videoId])
+  @@map("video_retentions")
+}
+
+model VideoKeyword {
+  id        String   @id @default(uuid())
+  videoId   String
+  accountId String
+  keyword   String
+  score     Float?
+
+  video     Video @relation(fields: [videoId], references: [id], onDelete: Cascade)
+
+  @@index([videoId])
+  @@index([keyword])
+  @@map("video_keywords")
+}
+
+model ThreadPost {
+  id           String   @id @default(uuid())
+  channelId    String
+  accountId    String
+  platformId   String   // Threads post id
+  text         String?
+  mediaUrls    String[] // ["https://..."]
+  likeCount    Int      @default(0)
+  replyCount   Int      @default(0)
+  repostCount  Int      @default(0)
+  createdAt    DateTime
+  fetchedAt    DateTime @default(now())
+  isRemoved    Boolean  @default(false)
+
+  channel       Channel          @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  account       Account          @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  stats         ThreadStats?
+  comments      Comment[]
+
+  @@unique([accountId, platformId])
+  @@index([channelId])
+  @@index([createdAt])
+  @@map("thread_posts")
+}
+
+model ThreadStats {
+  id        String   @id @default(uuid())
+  postId    String
+  accountId String
+  likeCount Int      @default(0)
+  replyCount Int    @default(0)
+  repostCount Int   @default(0)
+  fetchedAt DateTime @default(now())
+
+  post     ThreadPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([postId])
+  @@index([accountId, fetchedAt])
+  @@map("thread_stats")
+}
+
+model Comment {
+  id           String   @id @default(uuid())
+  accountId    String
+  channelId    String
+  videoId      String?
+  postId       String? // Threads comment on a ThreadPost
+  platformId   String   // native comment id
+  platform     String   // "tiktok" | "threads"
+  text          String
+  authorUsername String
+  authorAvatar   String?
+  parentId      String? // reply to another comment
+  isFlagged     Boolean @default(false)
+  isDeleted     Boolean @default(false)
+  createdAt     DateTime
+  fetchedAt     DateTime @default(now())
+
+  account    Account      @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  channel    Channel      @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  video      Video?       @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  post       ThreadPost?  @relation(fields: [postId], references: [id], onDelete: Cascade)
+  replies    Comment[]    @relation("CommentReplies")
+  replyTo    Comment?     @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  aiClassifications AiClassification[]
+  reply     CommentReply[]
+
+  @@index([accountId, createdAt])
+  @@index([videoId])
+  @@index([postId])
+  @@index([isFlagged])
+  @@map("comments")
+}
+
+model CommentReply {
+  id         String   @id @default(uuid())
+  commentId  String
+  accountId  String
+  text       String
+  status     String   @default("pending") // "pending"|"sent"|"failed"
+  sentAt     DateTime?
+  failedReason String?
+  createdAt  DateTime @default(now())
+
+  comment    Comment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+
+  @@index([commentId])
+  @@map("comment_replies")
+}
+
+model Message {
+  id           String   @id @default(uuid())
+  accountId    String
+  channelId    String
+  platform     String   // "tiktok" | "threads"
+  ConversationId String // grouping by sender uid
+  messageId    String   // native message id
+  direction    String   // "inbound" | "outbound"
+  text         String?
+  attachments  String[]
+  readAt       DateTime?
+  createdAt    DateTime
+  fetchedAt    DateTime @default(now())
+  isFlagged    Boolean @default(false)
+
+  account    Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  channel    Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  aiClassifications AiClassification[]
+  reply      MessageReply?
+
+  @@index([accountId, ConversationId, createdAt])
+  @@index([isFlagged])
+  @@map("messages")
+}
+
+model MessageReply {
+  id        String   @id @default(uuid())
+  messageId String
+  accountId String
+  text      String
+  status    String   @default("pending")
+  sentAt    DateTime?
+  failedReason String?
+  createdAt DateTime @default(now())
+
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade, unique: true)
+
+  @@index([messageId])
+  @@map("message_replies")
+}
+
+model Follower {
+  id        String   @id @default(uuid())
+  userId    String
+  channelId String
+  accountId String
+  platform  String   // "tiktok" | "threads"
+  platformUid String
+  username  String
+  displayName String?
+  avatarUrl String?
+  isFollower Boolean
+  followedAt DateTime?
+  profileCrawled Boolean @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channel      Channel         @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  account      Account         @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  snapshots    FollowerSnapshot[]
+
+  @@unique([accountId, platformUid])
+  @@index([userId])
+  @@index([isFollower, createdAt])
+  @@map("followers")
+}
+
+model FollowerSnapshot {
+  id            String   @id @default(uuid())
+  followerId    String
+  followerCount Int
+  followerDelta Int
+  snapshotAt    DateTime @default(now())
+
+  follower     Follower @relation(fields: [followerId], references: [id], onDelete: Cascade)
+
+  @@index([followerId, snapshotAt])
+  @@map("follower_snapshots")
+}
+
+model AnalyticsDaily {
+  id        String   @id @default(uuid())
+  userId    String
+  accountId String
+  date      DateTime
+  views     Int      @default(0)
+  followersDelta Int @default(0)
+  engagementRate Float @default(0)
+  topVideoViews   Int @default(0)
+  fetchedAt DateTime @default(now())
+
+  @@unique([accountId, date])
+  @@index([userId, date])
+  @@map("analytics_daily")
+}
+
+model Staff {
+  id           String   @id @default(uuid())
+  userId       String
+  role         String   // "admin" | "manager" | "editor" | "viewer"
+  assignedAccounts String // JSON array of account ids (empty = all)
+  createdBy    String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user       User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activities StaffActivityLog[]
+
+  @@unique([userId])
+  @@map("staff")
+}
+
+model StaffActivityLog {
+  id        String   @id @default(uuid())
+  staffId   String
+  action    String
+  detail    String?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  staff     Staff @relation(fields: [staffId], references: [id], onDelete: Cascade)
+
+  @@index([staffId, createdAt])
+  @@map("staff_activity_logs")
+}
+
+model AiClassification {
+  id        String   @id @default(uuid())
+  commentId String?
+  messageId String?
+  category  String   // "spam" | "question" | "complaint" | "praise" | "lead"
+  scores    String   // JSON: {"spam": 0.9, ...}
+  summary   String?
+  createdAt DateTime @default(now())
+
+  comment   Comment?  @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  message   Message?  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([commentId])
+  @@index([messageId])
+  @@map("ai_classifications")
+}
+
+model ReportJob {
+  id          String    @id @default(uuid())
+  userId      String
+  accountId   String
+  type        String    // "video" | "thread" | "follower" | "custom"
+  filters     String    // JSON
+  format      String    // "xlsx" | "csv" | "pdf"
+  status      String    @default("queued") // "queued" | "running" | "done" | "failed"
+  filePath    String?
+  errorMsg    String?
+  rowsCount   Int?
+  createdAt   DateTime  @default(now())
+  completedAt DateTime?
+
+  @@index([userId, status])
+  @@index([accountId])
+  @@map("report_jobs")
+}
+
+model ReportFile {
+  id          String    @id @default(uuid())
+  jobId       String    @unique
+  fileName    String
+  fileSize    Int?
+  downloadUrl String?
+  mimeType    String?
+  createdAt   DateTime  @default(now())
+  expiresAt   DateTime?
+
+  @@map("report_files")
+}
