@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider = "prisma-client-py"
+  interface = "asyncio"
 }
 
 datasource db {
@@ -7,16 +8,62 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum Platform {
+  tiktok
+  threads
+}
+
+enum Role {
+  admin
+  manager
+  editor
+  viewer
+}
+
+enum ChannelStatus {
+  active
+  paused
+  disconnected
+  error
+}
+
+enum JobStatus {
+  queued
+  running
+  done
+  failed
+  cancelled
+}
+
+enum ReplyStatus {
+  pending
+  sent
+  failed
+}
+
+enum MessageDirection {
+  inbound
+  outbound
+}
+
+enum ReportFormat {
+  csv
+  xlsx
+  pdf
+}
+
 model User {
   id            String    @id @default(uuid())
-  email         String    @unique
+  email         String?   @unique
   fullName      String?
   avatarUrl     String?
+  passwordHash  String?
   isActive      Boolean   @default(true)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
   accounts    Account[]
+  refreshSessions RefreshSession[]
   staff       Staff[]
   ownerOf     Follower[]
 
@@ -26,13 +73,15 @@ model User {
 model Account {
   id            String    @id @default(uuid())
   userId        String
-  platform      String    // "tiktok" | "threads"
+  platform      Platform
   platformUid   String
   username      String
   displayName   String?
   avatarUrl     String?
   accessToken   String
   refreshToken  String?
+  scopes        String    @default("")
+  integrationType String  @default("display") // "display" | "business"
   tokenExpiresAt DateTime?
   lastSyncedAt  DateTime?
   isActive      Boolean   @default(true)
@@ -45,6 +94,10 @@ model Account {
   threadPosts ThreadPost[]
   comments   Comment[]
   messages   Message[]
+  followers  Follower[]
+  conversations Conversation[]
+  syncJobs   SyncJob[]
+  followerSnapshots FollowerSnapshot[]
 
   @@unique([platform, platformUid])
   @@index([userId])
@@ -56,10 +109,15 @@ model Channel {
   userId        String
   accountId     String
   name          String    // e.g. "Sức khỏe & Làm đẹp"
-  platform      String    // "tiktok" | "threads"
+  platform      Platform
   handle        String
   followerCount Int?
   verified      Boolean   @default(false)
+  status        ChannelStatus @default(active)
+  timezone      String    @default("Asia/Ho_Chi_Minh")
+  lastSyncedAt  DateTime?
+  syncError     String?
+  deletedAt     DateTime?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -70,6 +128,9 @@ model Channel {
   comments     Comment[]
   messages     Message[]
   followers    Follower[]
+  conversations Conversation[]
+  syncJobs     SyncJob[]
+  followerSnapshots FollowerSnapshot[]
 
   @@unique([accountId, platform, handle])
   @@index([userId])
@@ -80,7 +141,7 @@ model Video {
   id           String   @id @default(uuid())
   channelId    String
   accountId    String
-  platform     String   // "tiktok"
+  platform     Platform @default(tiktok)
   platformId   String   // TikTok video id
   description  String?
   coverUrl     String?
@@ -92,11 +153,12 @@ model Video {
 
   channel     Channel         @relation(fields: [channelId], references: [id], onDelete: Cascade)
   account     Account         @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  stats       VideoStats?
+  stats       VideoStats[]
   audiences   VideoAudience[]
   traffics    VideoTrafficSource[]
   retentions  VideoRetention[]
   keywords    VideoKeyword[]
+  comments    Comment[]
 
   @@unique([accountId, platformId])
   @@index([channelId])
@@ -114,12 +176,16 @@ model VideoStats {
   commentsCount Int      @default(0)
   shares        Int      @default(0)
   bookmarks     Int      @default(0)
+  reach         Int?
+  impressions   Int?
+  avgWatchTime  Float?
+  completionRate Float?
   engagementRate Float   @default(0)
   fetchedAt     DateTime @default(now())
 
   video     Video     @relation(fields: [videoId], references: [id], onDelete: Cascade)
 
-  @@unique([videoId])
+  @@unique([videoId, fetchedAt])
   @@index([accountId, fetchedAt])
   @@map("video_stats")
 }
@@ -199,7 +265,7 @@ model ThreadPost {
 
   channel       Channel          @relation(fields: [channelId], references: [id], onDelete: Cascade)
   account       Account          @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  stats         ThreadStats?
+  stats         ThreadStats[]
   comments      Comment[]
 
   @@unique([accountId, platformId])
@@ -212,14 +278,18 @@ model ThreadStats {
   id        String   @id @default(uuid())
   postId    String
   accountId String
-  likeCount Int      @default(0)
-  replyCount Int    @default(0)
-  repostCount Int   @default(0)
+  likeCount Int?
+  replyCount Int?
+  repostCount Int?
+  views       Int?
+  quoteCount  Int?
+  shareCount  Int?
+  profileClicks Int?
   fetchedAt DateTime @default(now())
 
   post     ThreadPost @relation(fields: [postId], references: [id], onDelete: Cascade)
 
-  @@unique([postId])
+  @@unique([postId, fetchedAt])
   @@index([accountId, fetchedAt])
   @@map("thread_stats")
 }
@@ -231,12 +301,14 @@ model Comment {
   videoId      String?
   postId       String? // Threads comment on a ThreadPost
   platformId   String   // native comment id
-  platform     String   // "tiktok" | "threads"
+  platform     Platform
   text          String
   authorUsername String
   authorAvatar   String?
   parentId      String? // reply to another comment
   isFlagged     Boolean @default(false)
+  isHidden      Boolean @default(false)
+  isLiked       Boolean @default(false)
   isDeleted     Boolean @default(false)
   createdAt     DateTime
   fetchedAt     DateTime @default(now())
@@ -262,7 +334,7 @@ model CommentReply {
   commentId  String
   accountId  String
   text       String
-  status     String   @default("pending") // "pending"|"sent"|"failed"
+  status     ReplyStatus @default(pending)
   sentAt     DateTime?
   failedReason String?
   createdAt  DateTime @default(now())
@@ -277,10 +349,10 @@ model Message {
   id           String   @id @default(uuid())
   accountId    String
   channelId    String
-  platform     String   // "tiktok" | "threads"
-  ConversationId String // grouping by sender uid
+  platform     Platform
+  conversationId String
   messageId    String   // native message id
-  direction    String   // "inbound" | "outbound"
+  direction    MessageDirection
   text         String?
   attachments  String[]
   readAt       DateTime?
@@ -290,10 +362,12 @@ model Message {
 
   account    Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
   channel    Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   aiClassifications AiClassification[]
   reply      MessageReply?
 
-  @@index([accountId, ConversationId, createdAt])
+  @@unique([accountId, messageId])
+  @@index([conversationId, createdAt])
   @@index([isFlagged])
   @@map("messages")
 }
@@ -303,13 +377,14 @@ model MessageReply {
   messageId String
   accountId String
   text      String
-  status    String   @default("pending")
+  status    ReplyStatus @default(pending)
   sentAt    DateTime?
   failedReason String?
   createdAt DateTime @default(now())
 
-  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade, unique: true)
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
 
+  @@unique([messageId])
   @@index([messageId])
   @@map("message_replies")
 }
@@ -319,7 +394,7 @@ model Follower {
   userId    String
   channelId String
   accountId String
-  platform  String   // "tiktok" | "threads"
+  platform  Platform
   platformUid String
   username  String
   displayName String?
@@ -333,7 +408,6 @@ model Follower {
   user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   channel      Channel         @relation(fields: [channelId], references: [id], onDelete: Cascade)
   account      Account         @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  snapshots    FollowerSnapshot[]
 
   @@unique([accountId, platformUid])
   @@index([userId])
@@ -343,14 +417,17 @@ model Follower {
 
 model FollowerSnapshot {
   id            String   @id @default(uuid())
-  followerId    String
+  channelId     String
+  accountId     String
   followerCount Int
   followerDelta Int
   snapshotAt    DateTime @default(now())
 
-  follower     Follower @relation(fields: [followerId], references: [id], onDelete: Cascade)
+  channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
 
-  @@index([followerId, snapshotAt])
+  @@unique([channelId, snapshotAt])
+  @@index([accountId, snapshotAt])
   @@map("follower_snapshots")
 }
 
@@ -360,6 +437,14 @@ model AnalyticsDaily {
   accountId String
   date      DateTime
   views     Int      @default(0)
+  likes     Int      @default(0)
+  comments  Int      @default(0)
+  shares    Int      @default(0)
+  saves     Int      @default(0)
+  reach     Int?
+  impressions Int?
+  avgWatchTime Float?
+  completionRate Float?
   followersDelta Int @default(0)
   engagementRate Float @default(0)
   topVideoViews   Int @default(0)
@@ -373,7 +458,7 @@ model AnalyticsDaily {
 model Staff {
   id           String   @id @default(uuid())
   userId       String
-  role         String   // "admin" | "manager" | "editor" | "viewer"
+  role         Role
   assignedAccounts String // JSON array of account ids (empty = all)
   createdBy    String?
   createdAt    DateTime @default(now())
@@ -424,13 +509,14 @@ model ReportJob {
   accountId   String
   type        String    // "video" | "thread" | "follower" | "custom"
   filters     String    // JSON
-  format      String    // "xlsx" | "csv" | "pdf"
-  status      String    @default("queued") // "queued" | "running" | "done" | "failed"
+  format      ReportFormat
+  status      JobStatus @default(queued)
   filePath    String?
   errorMsg    String?
   rowsCount   Int?
   createdAt   DateTime  @default(now())
   completedAt DateTime?
+  file        ReportFile?
 
   @@index([userId, status])
   @@index([accountId])
@@ -447,5 +533,103 @@ model ReportFile {
   createdAt   DateTime  @default(now())
   expiresAt   DateTime?
 
+  job ReportJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
   @@map("report_files")
+}
+
+model RefreshSession {
+  id             String   @id @default(uuid())
+  userId         String
+  tokenHash      String   @unique
+  userAgent      String?
+  ipAddress      String?
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  replacedById   String?
+  createdAt      DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("refresh_sessions")
+}
+
+model Conversation {
+  id             String   @id @default(uuid())
+  accountId      String
+  channelId      String
+  platform       Platform
+  platformId     String
+  participantUid String
+  participantName String?
+  participantAvatar String?
+  lastMessageAt  DateTime?
+  unreadCount    Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  messages Message[]
+
+  @@unique([accountId, platformId])
+  @@index([channelId, lastMessageAt])
+  @@map("conversations")
+}
+
+model SyncJob {
+  id             String   @id @default(uuid())
+  accountId      String
+  channelId      String?
+  provider       Platform
+  resource       String
+  idempotencyKey String   @unique
+  cursor         String?
+  status         JobStatus @default(queued)
+  attempts       Int      @default(0)
+  errorCode      String?
+  errorMessage   String?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  channel Channel? @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@index([accountId, status, createdAt])
+  @@index([channelId, resource])
+  @@map("sync_jobs")
+}
+
+model WebhookEvent {
+  id              String   @id @default(uuid())
+  provider        Platform
+  providerEventId String
+  eventType       String
+  payload         Json
+  receivedAt      DateTime @default(now())
+  processedAt     DateTime?
+  errorMessage    String?
+
+  @@unique([provider, providerEventId])
+  @@index([processedAt, receivedAt])
+  @@map("webhook_events")
+}
+
+model ProviderPayload {
+  id          String   @id @default(uuid())
+  provider    Platform
+  resource    String
+  externalId  String?
+  accountId   String
+  channelId   String?
+  payload     Json
+  fetchedAt   DateTime @default(now())
+  expiresAt   DateTime?
+
+  @@index([accountId, resource, fetchedAt])
+  @@index([expiresAt])
+  @@map("provider_payloads")
 }

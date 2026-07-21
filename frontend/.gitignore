@@ -1,0 +1,8 @@
+node_modules
+.next
+playwright-report
+test-results
+# Keep environment variables out of version control
+.env
+
+/src/generated/prisma

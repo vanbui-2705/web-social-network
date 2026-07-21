@@ -107,8 +107,35 @@ docker-compose up -d
 cd backend
 pip install -r requirements.txt
 cp .env.example .env  # config DATABASE_URL, etc.
-prisma migrate dev    # create tables
+prisma generate --schema prisma/schema.prisma
+prisma migrate deploy --schema prisma/schema.prisma
+prisma db execute --file prisma/seed.sql --schema prisma/schema.prisma  # development only
 uvicorn main:app --reload --port 8000
+```
+
+Worker đồng bộ TikTok (mở terminal khác):
+
+```bash
+cd backend
+celery -A src.workers.celery_app.celery_app worker --loglevel=info --pool=solo
+```
+
+Scheduler cho refresh token, sync TikTok/Threads và report jobs (mở thêm terminal):
+
+```bash
+cd backend
+celery -A src.workers.celery_app.celery_app beat --loglevel=info
+```
+
+Threads yêu cầu callback HTTPS đã đăng ký trong Meta app. Cấu hình các biến `THREADS_*` trong `backend/.env`; mẫu mặc định dùng host development `threads-sample.meta`.
+
+Backend checks:
+
+```bash
+cd backend
+pytest
+# With Postgres + Redis running:
+RUN_INTEGRATION_TESTS=1 pytest
 ```
 
 ### 4. Frontend
@@ -118,60 +145,66 @@ npm install
 npm run dev  # http://localhost:3000
 ```
 
+Browser E2E chạy production build, FastAPI ở cổng `8100` và Next.js ở cổng `3100` để tránh xung đột với môi trường development:
+
+```bash
+cd frontend
+npm run test:e2e
+```
+
+Lệnh này kiểm tra đăng nhập/phục hồi session, điều hướng các trang dùng API thật, tạo report job và workflow quản lý staff. PostgreSQL và Redis phải đang chạy.
+
 ---
 
 ## API Endpoints (Preview)
 
 ```
-POST   /api/v1/auth/tiktok/login       - TikTok OAuth
-POST   /api/v1/auth/threads/login      - Threads OAuth
+GET    /api/v1/auth/tiktok/login       - TikTok OAuth
+GET    /api/v1/auth/threads/login      - Threads OAuth
 POST   /api/v1/auth/refresh            - Refresh token
 POST   /api/v1/auth/logout             - Logout
 
 GET    /api/v1/channels                - List channels
-POST   /api/v1/channels                - Add channel
-PUT    /api/v1/channels/{id}           - Update channel
-DELETE /api/v1/channels/{id}           - Delete channel
+PATCH  /api/v1/channels/{id}           - Update channel
+POST   /api/v1/channels/{id}/sync      - Enqueue provider sync
 
 GET    /api/v1/videos                  - Video list
 GET    /api/v1/videos/{id}             - Video detail
-GET    /api/v1/videos/{id}/retention   - Retention curve
+GET    /api/v1/videos/{id}/insights    - Insight + retention curve
 
 GET    /api/v1/threads                 - Threads posts
 GET    /api/v1/threads/{id}            - Post detail
 
 GET    /api/v1/comments                - Comments list
-POST   /api/v1/comments/{id}/reply     - Reply comment
-POST   /api/v1/comments/bulk-reply     - Bulk reply
+POST   /api/v1/comments/{id}/replies   - Reply comment
+POST   /api/v1/comments/bulk-replies   - Bulk reply
 DELETE /api/v1/comments/{id}           - Delete comment
 
-GET    /api/v1/messages                - Inbox list
-GET    /api/v1/messages/{id}           - Conversation detail
-POST   /api/v1/messages/{id}/reply     - Reply message
-POST   /api/v1/messages/{id}/read      - Mark as read
+GET    /api/v1/messages/conversations  - Inbox list
+GET    /api/v1/messages/conversations/{id}/messages - Message history
+POST   /api/v1/messages/conversations/{id}/read     - Mark as read
 
 GET    /api/v1/followers               - Follower list
-GET    /api/v1/followers/growth        - Growth chart data
-GET    /api/v1/followers/stats         - Stats overview
+GET    /api/v1/followers/timeseries    - Growth chart data
+GET    /api/v1/followers/summary       - Stats overview
 
 GET    /api/v1/analytics/dashboard     - Dashboard stats
 GET    /api/v1/analytics/channel/{id}  - Channel overview
 
-POST   /api/v1/reports/generate        - Create report
-GET    /api/v1/reports/{id}/status     - Check progress
+POST   /api/v1/reports                 - Create report
+GET    /api/v1/reports/{id}            - Check progress
 GET    /api/v1/reports/{id}/download   - Download file
 
-POST   /api/v1/ai/comment-reply        - AI comment reply
-POST   /api/v1/ai/inbox-reply          - AI inbox reply
-POST   /api/v1/ai/filter-spam          - Spam detection
-POST   /api/v1/ai/classify-user        - Lead classification
-POST   /api/v1/ai/summarize            - Conversation summary
+POST   /api/v1/ai/comment-suggestions  - AI reply suggestions
+POST   /api/v1/ai/conversation-suggestions - AI inbox suggestions
+POST   /api/v1/ai/classifications      - Structured classification
+POST   /api/v1/ai/conversation-summaries - Conversation summary
 
 GET    /api/v1/staff                   - List staff
-POST   /api/v1/staff                   - Create staff
-PUT    /api/v1/staff/{id}              - Update staff
+POST   /api/v1/staff/invitations       - Create staff
+PATCH  /api/v1/staff/{id}              - Update staff
 DELETE /api/v1/staff/{id}              - Delete staff
-GET    /api/v1/staff/activity-log      - Activity log
+GET    /api/v1/staff/activity          - Activity log
 ```
 
 ---
@@ -236,10 +269,11 @@ GET    /api/v1/staff/activity-log      - Activity log
 
 ## Environment Variables
 
-Xem file `.env.example` trong root. Key variables:
+Xem file `backend/.env.example`. Key variables:
 - `DATABASE_URL` - PostgreSQL connection
 - `REDIS_URL` - Redis connection
 - `SECRET_KEY` + `ALGORITHM` - JWT
+- `CREDENTIAL_ENCRYPTION_KEY` - mã hóa token OAuth lưu trong database
 - `TIKTOK_CLIENT_KEY` + `TIKTOK_CLIENT_SECRET` - TikTok OAuth
 - `INSTAGRAM_APP_ID` + `INSTAGRAM_APP_SECRET` - Threads OAuth
 - `OPENAI_API_KEY` - AI features
